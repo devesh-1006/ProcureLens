@@ -70,3 +70,9 @@ Supplier aliases are explicit in `app/cleaning.py` so they can be reviewed and e
 - Generated a deterministic, intentionally messy 900-line dataset so the complete workflow is reproducible without company data.
 
 Power BI is included as an implementation guide; keep it on the resume as completed only after publishing a companion PBIX. See `docs/power-bi-model.md`.
+
+## Local retrieval and generation
+
+Run the dashboard locally. Search for INV-2406-85553 in the unfiltered sample. Word and bigram TF-IDF with cosine ranking retrieves up to five source rows from the filtered view. Exact terms work better than synonyms. Run `python -m unittest test_retrieval` to check filtering and the mocked generation request.
+
+For optional RAG, install Ollama on the same machine, run `ollama pull qwen2.5:1.5b` and start Ollama. Enable the summary checkbox. Only the query and matched rows go to the loopback endpoint. No hosted API or key. Use synthetic data and verify citations. The model may misread rows and cannot infer totals from a sample.

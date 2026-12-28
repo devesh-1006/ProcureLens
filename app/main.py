@@ -163,6 +163,28 @@ score["spend_share"] = score["spend_usd"] / max(spend, 1)
 score = score.sort_values("spend_usd", ascending=False)
 display = score.rename(columns={"supplier":"Supplier", "spend_usd":"Spend (USD)", "invoices":"Invoices", "categories":"Categories", "items":"Products", "spend_share":"Spend share"})
 st.dataframe(display.style.format({"Spend (USD)":"${:,.0f}", "Spend share":"{:.1%}"}), use_container_width=True, hide_index=True)
+st.subheader("Ask the purchase register")
+st.caption("Search the current filters by supplier, product or invoice. Up to five lines are shown. Use the dashboard for totals.")
+with st.form("purchase_search"):
+    question = st.text_input("Question", placeholder="Which invoices mention pallet stretch film?", max_chars=500)
+    generate = st.checkbox("Summarize with Ollama on the Streamlit host")
+    search = st.form_submit_button("Find evidence")
+if search:
+    from app.retrieval import answer, retrieve
+
+    evidence = retrieve(view, question)
+    if not evidence:
+        st.info("No match. Try an invoice number or product name.")
+    else:
+        st.dataframe(pd.DataFrame(evidence, index=range(1, len(evidence) + 1)))
+        if generate:
+            try:
+                with st.spinner("Reading matched lines…"):
+                    st.text(answer(question, evidence))
+                st.caption("Model output can be inaccurate. Check the numbered lines above.")
+            except (OSError, ValueError, KeyError):
+                st.warning("Local generation unavailable. Check Ollama and qwen2.5:1.5b. Search results are still available.")
+
 with st.expander("Explore cleaned transactions"):
     st.dataframe(view[["invoice_no","po_number","invoice_date","supplier","product_description","category","quantity","unit","unit_price","currency","spend_usd"]].rename(columns={"invoice_no":"Invoice", "po_number":"PO", "invoice_date":"Date", "supplier":"Supplier", "product_description":"Product", "category":"Category", "quantity":"Qty", "unit":"Unit", "unit_price":"Unit price", "currency":"Currency", "spend_usd":"Spend (USD)"}), use_container_width=True, hide_index=True)
     st.download_button("Download cleaned CSV", view.to_csv(index=False).encode("utf-8"), file_name="procurelens_cleaned_purchases.csv", mime="text/csv")
