@@ -1,4 +1,8 @@
 from pathlib import Path
+import hashlib
+import os
+import time
+import uuid
 
 import pandas as pd
 import plotly.express as px
@@ -76,9 +80,23 @@ if df.empty:
     st.error("No valid purchase rows remain after cleaning. Check the date, quantity, unit price, currency and supplier fields.")
     st.stop()
 
+source_key = (data_mode, hashlib.sha256(pd.util.hash_pandas_object(raw, index=True).values.tobytes()).hexdigest())
+if st.session_state.get("purchase_source_key") != source_key:
+    st.session_state.pop("purchase_saved_snapshot", None)
+    st.session_state["purchase_source_key"] = source_key
+saved_snapshot = st.session_state.get("purchase_saved_snapshot")
+if saved_snapshot is not None:
+    df = saved_snapshot
+
 years = sorted(pd.to_datetime(df["invoice_date"]).dt.year.dropna().unique())
 year_label = f"{years[0]}—{years[-1]}" if years else "All periods"
 st.markdown(f"<div class='hero'><div class='eyebrow'>Procurement performance · {year_label}</div><h1>Supplier spend overview</h1><p>Compare suppliers, inspect unit prices and trace spend to individual invoices.</p></div>", unsafe_allow_html=True)
+
+if saved_snapshot is not None:
+    st.info("Reporting on the saved database snapshot. Source quality counts below still describe the selected input file.")
+    if st.button("Return to selected source"):
+        st.session_state.pop("purchase_saved_snapshot", None)
+        st.rerun()
 
 with st.expander("Data quality & storage", expanded=False):
     q1, q2, q3, q4 = st.columns(4)
@@ -91,16 +109,21 @@ with st.expander("Data quality & storage", expanded=False):
         try:
             saved = persist_purchases(df)
             st.success(f"Saved {saved:,} clean rows to the configured database.")
-        except Exception as exc:
-            st.error(f"Could not connect to the configured database: {exc}")
+        except Exception:
+            st.error("Could not save to the configured database. Check the connection and retry.")
     with st.expander("Use previously saved database data"):
-        saved_df = load_purchases()
-        if saved_df.empty:
-            st.caption("No saved records found yet.")
+        try:
+            saved_df = load_purchases()
+        except Exception:
+            st.warning("Could not read the configured database. The current report remains available.")
         else:
-            st.caption(f"{len(saved_df):,} rows available in the database.")
-            if st.button("Load saved data"):
-                df = saved_df
+            if saved_df.empty:
+                st.caption("No saved records found yet.")
+            else:
+                st.caption(f"{len(saved_df):,} rows available in the database.")
+                if st.button("Load saved data"):
+                    st.session_state["purchase_saved_snapshot"] = saved_df
+                    st.rerun()
 
 min_date = pd.to_datetime(df["invoice_date"]).min().date()
 max_date = pd.to_datetime(df["invoice_date"]).max().date()
@@ -187,25 +210,80 @@ display = score.rename(columns={"supplier":"Supplier", "spend_usd":"Spend (USD)"
 st.dataframe(display.style.format({"Spend (USD)":"${:,.0f}", "Spend share":"{:.1%}"}), use_container_width=True, hide_index=True)
 st.subheader("Ask the purchase register")
 st.caption("Search the current filters by supplier, product or invoice. Up to five lines are shown. Use the dashboard for totals.")
+from app.retrieval import SUMMARY_TIMEOUT_SECONDS, retrieve, start_summary
+
+# Keep results tied to the exact reporting slice. A user can change filters or
+# inspect charts while a summary runs; old results never label a new data slice.
+view_key = hashlib.sha256(pd.util.hash_pandas_object(view, index=True).values.tobytes()).hexdigest()
+local_model_enabled = os.getenv("PROCURELENS_ENABLE_OLLAMA") == "1"
+state = st.session_state
+job = state.get("purchase_summary_job")
+
 with st.form("purchase_search"):
     question = st.text_input("Question", placeholder="Which invoices mention pallet stretch film?", max_chars=500)
-    generate = st.checkbox("Summarize with Ollama on the Streamlit host")
+    generate = st.checkbox("Summarize with Ollama on the Streamlit host", disabled=not local_model_enabled)
     search = st.form_submit_button("Find evidence")
+if not local_model_enabled:
+    st.caption("Local generation is not enabled on this host. Evidence search and reporting remain available.")
 if search:
-    from app.retrieval import answer, retrieve
-
     evidence = retrieve(view, question)
-    if not evidence:
-        st.info("No match. Try an invoice number or product name.")
-    else:
-        st.dataframe(pd.DataFrame(evidence, index=range(1, len(evidence) + 1)))
-        if generate:
+    result = {"view_key": view_key, "evidence": evidence, "status": "evidence"}
+    state["purchase_search_result"] = result
+    if evidence and generate and local_model_enabled:
+        if job is not None and not job["future"].done():
+            result["status"] = "busy"
+        else:
             try:
-                with st.spinner("Reading matched lines…"):
-                    st.text(answer(question, evidence))
-                st.caption("Model output can be inaccurate. Check the numbered lines above.")
-            except (OSError, ValueError, KeyError):
-                st.warning("Local generation unavailable. Check Ollama and qwen2.5:1.5b. Search results are still available.")
+                future = start_summary(question, evidence)
+            except RuntimeError:
+                result["status"] = "busy"
+            else:
+                job_id = uuid.uuid4().hex
+                result.update(job_id=job_id, status="loading")
+                state["purchase_summary_job"] = {
+                    "id": job_id, "future": future, "deadline": time.monotonic() + SUMMARY_TIMEOUT_SECONDS,
+                }
+
+# Only the small results fragment polls; the charts, filters and forms are not
+# re-executed while Ollama runs. The next full rerun disables idle polling.
+@st.fragment(run_every=1 if state.get("purchase_summary_job") is not None else None)
+def purchase_search_results():
+    active = state.get("purchase_summary_job")
+    result = state.get("purchase_search_result")
+    if active is not None:
+        if active["future"].done():
+            if result and result.get("job_id") == active["id"] and result["status"] == "loading":
+                try:
+                    result["summary"] = active["future"].result()
+                    result["status"] = "ready"
+                except Exception:
+                    result["status"] = "unavailable"
+            state.pop("purchase_summary_job", None)
+        elif time.monotonic() >= active["deadline"] and result and result.get("job_id") == active["id"] and result["status"] == "loading":
+            result["status"] = "timeout"
+    if result is None or result["view_key"] != view_key:
+        return
+    if not result["evidence"]:
+        st.info("No match. Try an invoice number or product name.")
+        return
+    st.dataframe(pd.DataFrame(result["evidence"], index=range(1, len(result["evidence"]) + 1)))
+    if result["status"] == "loading" and st.button("Stop waiting for summary"):
+        result["status"] = "cancelled"
+    status = result["status"]
+    if status == "loading":
+        st.info("Reading matched lines (up to 15 seconds). You can continue using the dashboard.")
+    elif status == "ready":
+        st.text(result["summary"])
+        st.caption("Model output can be inaccurate. Check the numbered lines above.")
+    elif status == "cancelled":
+        st.info("Stopped waiting. Evidence is still available; the background request may finish separately.")
+    elif status == "busy":
+        st.warning("Local generation is busy. Evidence is still available. Try again shortly.")
+    elif status in ("timeout", "unavailable"):
+        st.warning("Local generation unavailable or timed out. Check Ollama and qwen2.5:1.5b. Evidence is still available.")
+
+
+purchase_search_results()
 
 with st.expander("Explore cleaned transactions"):
     st.dataframe(view[["invoice_no","po_number","invoice_date","supplier","product_description","category","quantity","unit","unit_price","currency","spend_usd"]].rename(columns={"invoice_no":"Invoice", "po_number":"PO", "invoice_date":"Date", "supplier":"Supplier", "product_description":"Product", "category":"Category", "quantity":"Qty", "unit":"Unit", "unit_price":"Unit price", "currency":"Currency", "spend_usd":"Spend (USD)"}), use_container_width=True, hide_index=True)

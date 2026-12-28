@@ -39,7 +39,7 @@ SQLite provides a zero-setup first run. To use PostgreSQL, create a database, co
 DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE
 ```
 
-Choose **Save cleaned data to database** to replace the reporting snapshot. The target model is documented in `sql/schema.sql`.
+Choose **Save cleaned data to database** to replace the reporting snapshot atomically. Load the saved snapshot to keep it active across filter interactions, or return to the selected input source. The target model is documented in `sql/schema.sql`.
 
 ## Project structure
 
@@ -73,6 +73,6 @@ Power BI is included as an implementation guide; keep it on the resume as comple
 
 ## Local retrieval and generation
 
-Run the dashboard locally. Search for INV-2406-85553 in the unfiltered sample. Word and bigram TF-IDF with cosine ranking retrieves up to five source rows from the filtered view. Exact terms work better than synonyms. Run `python -m unittest test_retrieval` to check filtering and the mocked generation request.
+Run the dashboard locally. Search for INV-2406-85553 in the unfiltered sample. Word and bigram TF-IDF with cosine ranking retrieves up to five source rows from the filtered view. Exact terms work better than synonyms. Run `python -m unittest test_retrieval test_storage` to check filtering, mocked generation requests, and transactional snapshot replacement. Run `python -m unittest test_dashboard` for the dashboard’s evidence, pending, success, failure and timeout checks with mocked Ollama.
 
-For optional RAG, install Ollama on the same machine, run `ollama pull qwen2.5:1.5b` and start Ollama. Enable the summary checkbox. Only the query and matched rows go to the loopback endpoint. No hosted API or key. Use synthetic data and verify citations. The model may misread rows and cannot infer totals from a sample.
+For optional RAG, install Ollama on the same machine, run `ollama pull qwen2.5:1.5b` and start Ollama. Set the host environment variable `PROCURELENS_ENABLE_OLLAMA=1` before starting Streamlit, then enable the summary checkbox. In PowerShell use `$env:PROCURELENS_ENABLE_OLLAMA = "1"`; in bash use `export PROCURELENS_ENABLE_OLLAMA=1`. A hosted dashboard cannot access the visitor’s Ollama automatically; leave this variable unset unless the Streamlit host runs Ollama. Model requests run in a bounded background pool. After 15 seconds, the UI stops waiting and preserves evidence; the dashboard remains interactive. No model is needed for search or reporting. Only the query and matched rows go to the loopback endpoint. No hosted API or key. Use synthetic data and verify citations. The model may misread rows and cannot infer totals from a sample.
