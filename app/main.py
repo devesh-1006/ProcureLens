@@ -12,7 +12,7 @@ st.set_page_config(page_title="ProcureLens | Spend Intelligence", page_icon="◈
 st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
-:root { --ink:#172421; --muted:#72807b; --paper:#f5f7f4; --line:#e2e9e4; --green:#16785b; --lime:#d7f36b; }
+:root { --ink:#172421; --muted:#72807b; --paper:#f5f7f4; --line:#e2e9e4; --green:#335bdd; --lime:#d7f36b; }
 html, body, [class*="css"] { font-family:'Manrope',sans-serif; }
 .stApp { background:var(--paper); color:var(--ink); }
 .block-container { padding-top:2.1rem; max-width:1500px; }
@@ -29,10 +29,21 @@ html, body, [class*="css"] { font-family:'Manrope',sans-serif; }
 .section-label { color:#72807b; font-size:.72rem; text-transform:uppercase; letter-spacing:.14em; font-weight:800; margin:10px 0 8px; }
 .pill { display:inline-block; border-radius:99px; background:#e9f6df; color:#286742; padding:5px 10px; font-size:.73rem; font-weight:700; }
 [data-testid="stPlotlyChart"] { background:white; border:1px solid var(--line); border-radius:15px; padding:8px; }
+
+.stApp {background:#f6f8fc;color:#14213c}
+[data-testid="stSidebar"] {background:#101e3b}
+.hero {background:linear-gradient(110deg,#101e3b,#233e87 72%,#4269e8);border-radius:16px}
+.hero:after {content:'';width:350px;height:235px;right:-44px;top:-36px;background:repeating-radial-gradient(ellipse,transparent 0 6px,#ffffff40 7px,transparent 8px);transform:rotate(-32deg);pointer-events:none}
+.hero > * {position:relative;z-index:1}
+.eyebrow,.hero p {color:#dce6ff}
+[data-testid="stMetric"],[data-testid="stPlotlyChart"] {border-color:#e0e5ef;box-shadow:0 2px 4px #21304b06}
+[data-testid="stMetricValue"] {color:#14213c;letter-spacing:-.04em}
+.pill {background:#253f78;color:white}
+@media(max-width:720px){.hero{padding:20px}.hero h1{font-size:1.7rem}.hero:after{opacity:.2}}
 </style>
 """, unsafe_allow_html=True)
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / "data" / "sample_purchases.csv"
 
 with st.sidebar:
@@ -67,7 +78,7 @@ if df.empty:
 
 years = sorted(pd.to_datetime(df["invoice_date"]).dt.year.dropna().unique())
 year_label = f"{years[0]}—{years[-1]}" if years else "All periods"
-st.markdown(f"<div class='hero'><div class='eyebrow'>Procurement performance · {year_label}</div><h1>See where every dollar goes.</h1><p>One clean view of supplier spend, category mix and price movement—built from the purchase registers your teams already have.</p></div>", unsafe_allow_html=True)
+st.markdown(f"<div class='hero'><div class='eyebrow'>Procurement performance · {year_label}</div><h1>Supplier spend overview</h1><p>Compare suppliers, inspect unit prices and trace spend to individual invoices.</p></div>", unsafe_allow_html=True)
 
 with st.expander("Data quality & storage", expanded=False):
     q1, q2, q3, q4 = st.columns(4)
@@ -109,6 +120,10 @@ if suppliers:
 if categories:
     view = view[view["category"].isin(categories)]
 
+if view.empty:
+    st.info("No purchases match these filters. Widen the date range or clear the supplier and category selections.")
+    st.stop()
+
 spend = view["spend_usd"].sum()
 orders = view["invoice_no"].replace("", pd.NA).nunique()
 supplier_count = view["supplier"].nunique()
@@ -132,21 +147,28 @@ m4.metric("Avg. order value", f"${avg_order:,.0f}")
 
 st.markdown("<div class='section-label'>Spend intelligence</div>", unsafe_allow_html=True)
 left, right = st.columns([1.55, 1])
-monthly = view.groupby(view["invoice_date"].dt.to_period("M").astype(str), as_index=False)["spend_usd"].sum().rename(columns={"invoice_date":"month"})
-fig = px.area(monthly, x="month", y="spend_usd", color_discrete_sequence=["#16785b"], labels={"month":"Month", "spend_usd":"Spend (USD)"})
-fig.update_traces(line_width=3, fillcolor="rgba(22,120,91,.12)")
+monthly = view.assign(month=view["invoice_date"].dt.strftime("%Y-%m")).groupby("month", as_index=False)["spend_usd"].sum()
+fig = px.area(monthly, x="month", y="spend_usd", color_discrete_sequence=["#335bdd"], labels={"month":"Month", "spend_usd":"Spend (USD)"})
+fig.update_traces(line_width=3, fillcolor="rgba(51,91,221,.14)")
 fig.update_layout(title="Spend trajectory", height=335, margin=dict(l=20,r=20,t=50,b=20), paper_bgcolor="white", plot_bgcolor="white", font_family="Manrope", yaxis_tickprefix="$", yaxis_tickformat="~s", xaxis=dict(showgrid=False), yaxis=dict(gridcolor="#edf1ed"), showlegend=False)
 left.plotly_chart(fig, use_container_width=True)
 
 cat = view.groupby("category", as_index=False)["spend_usd"].sum().sort_values("spend_usd", ascending=True)
-fig2 = px.bar(cat, x="spend_usd", y="category", orientation="h", color="spend_usd", color_continuous_scale=["#bde48a", "#16785b"], labels={"spend_usd":"Spend (USD)", "category":"Category"})
-fig2.update_layout(title="Category mix", height=335, margin=dict(l=20,r=20,t=50,b=20), paper_bgcolor="white", plot_bgcolor="white", font_family="Manrope", xaxis_tickprefix="$", xaxis_tickformat="~s", xaxis=dict(showgrid=True,gridcolor="#edf1ed"), yaxis=dict(showgrid=False), coloraxis_showscale=False)
+if cat["spend_usd"].min() >= 0 and cat["spend_usd"].sum() > 0:
+    fig2 = px.pie(cat, values="spend_usd", names="category", hole=.68,
+                  color_discrete_sequence=["#345bdf", "#27a6ab", "#9270e5", "#f4ad49", "#eb7687", "#588dd8", "#b9c7df"])
+    fig2.update_traces(textinfo="none", marker=dict(line=dict(color="white", width=2)),
+                       hovertemplate="%{label}<br>$%{value:,.2f} · %{percent}<extra></extra>")
+    fig2.add_annotation(text=f"{len(cat)} categories", x=.5, y=.5, showarrow=False)
+else:
+    fig2 = px.bar(cat, x="spend_usd", y="category", orientation="h", color_discrete_sequence=["#345bdf"])
+fig2.update_layout(title="Category mix", height=335, margin=dict(l=20,r=20,t=50,b=20), paper_bgcolor="white", plot_bgcolor="white", font_family="Manrope")
 right.plotly_chart(fig2, use_container_width=True)
 
 left, right = st.columns([1.55, 1])
 supplier_spend = view.groupby("supplier", as_index=False)["spend_usd"].sum().sort_values("spend_usd", ascending=False).head(8)
 supplier_spend["share"] = supplier_spend["spend_usd"] / max(spend, 1)
-fig3 = px.bar(supplier_spend.sort_values("spend_usd"), x="spend_usd", y="supplier", orientation="h", color_discrete_sequence=["#276a52"], labels={"spend_usd":"Spend (USD)", "supplier":"Supplier"})
+fig3 = px.bar(supplier_spend.sort_values("spend_usd"), x="spend_usd", y="supplier", orientation="h", color_discrete_sequence=["#335bdd"], labels={"spend_usd":"Spend (USD)", "supplier":"Supplier"})
 fig3.update_layout(title="Top suppliers by spend", height=345, margin=dict(l=20,r=20,t=50,b=20), paper_bgcolor="white", plot_bgcolor="white", font_family="Manrope", xaxis_tickprefix="$", xaxis_tickformat="~s", xaxis=dict(showgrid=True,gridcolor="#edf1ed"), yaxis=dict(showgrid=False), showlegend=False)
 left.plotly_chart(fig3, use_container_width=True)
 
